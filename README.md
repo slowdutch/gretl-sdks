@@ -1,6 +1,22 @@
-# Gretl SDKs
+# Gretl — CLI & SDKs
 
-Client libraries for [Gretl](https://gretl.dev) — control local dev services by name or port number.
+Control local dev services by name or port number. [gretl.dev](https://gretl.dev)
+
+## CLI
+
+```bash
+npm install -g @gretl/cli
+```
+
+```bash
+gr list
+gr start api
+gr stop frontend
+gr restart jobs
+gr daemon start
+```
+
+[→ cli/](cli/)
 
 ## Python
 
@@ -35,7 +51,7 @@ ports = Gretl.list
 ## Go
 
 ```bash
-go get github.com/slowdutch/gretl-go
+go get github.com/slowdutch/gretl-sdks/go
 ```
 
 ```go
@@ -49,10 +65,6 @@ ports, _ := client.Ports()
 
 ---
 
-The daemon starts automatically if it's not already running. Install the CLI first:
+The daemon starts automatically on first use. [Download the desktop app](https://gretl.dev) or install the CLI above.
 
-```bash
-npm install -g @gretl/cli
-```
-
-[gretl.dev](https://gretl.dev) · [CLI repo](https://github.com/slowdutch/gretl-cli)
+[gretl.dev](https://gretl.dev)
