@@ -175,6 +175,23 @@ class GretlClient:
             time.sleep(interval)
         raise TimeoutError(f"Port matching {query!r} did not become active within {timeout}s")
 
+    def add(self, port: int, *, name: str | None = None, cmd: str | None = None, group: str | None = None, cwd: str | None = None) -> PortInfo:
+        """Register a port with Gretl (creates or updates)."""
+        _ensure_daemon()
+        body: dict = {"port": port}
+        if name is not None: body["name"] = name
+        if cmd is not None: body["cmd"] = cmd
+        if group is not None: body["group"] = group
+        if cwd is not None: body["cwd"] = cwd
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(f"{BASE}/ports", data=data, method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return PortInfo(json.loads(r.read()))
+        except urllib.error.URLError as e:
+            raise ConnectionError(f"Cannot connect to Gretl daemon: {e}")
+
     def wait_for_inactive(self, query: str, timeout: float = 30, interval: float = 0.5) -> PortInfo:
         """Block until the first matching port becomes inactive."""
         deadline = time.time() + timeout

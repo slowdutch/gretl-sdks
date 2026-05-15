@@ -482,6 +482,51 @@ async function cmdGroup(action: string, group: string) {
   }
 }
 
+function cmdAdd(portStr: string, argv: string[]) {
+  const port = parseInt(portStr, 10);
+  if (isNaN(port) || port < 1 || port > 65535) {
+    console.error("Port must be a number between 1 and 65535.");
+    process.exit(1);
+  }
+
+  const flagVal = (name: string): string | undefined => {
+    const m = argv.find((a) => a.startsWith(`--${name}=`));
+    if (m) return m.slice(name.length + 3);
+    const i = argv.indexOf(`--${name}`);
+    return i >= 0 ? argv[i + 1] : undefined;
+  };
+
+  const name = flagVal("name");
+  const cmd = flagVal("cmd");
+  const group = flagVal("group");
+
+  const configPath = path.join(GRETL_DIR, "config.json");
+  let config: Record<string, unknown> = {};
+  try { config = JSON.parse(fs.readFileSync(configPath, "utf8")); } catch { /* fresh */ }
+
+  const names = (config.names ?? {}) as Record<string, string>;
+  const commands = (config.commands ?? {}) as Record<string, string>;
+  const groups = (config.groups ?? {}) as Record<string, string>;
+  const watched = (config.watched ?? []) as number[];
+
+  if (name) names[String(port)] = name;
+  if (cmd) commands[String(port)] = cmd;
+  if (group) groups[String(port)] = group;
+  if (!watched.includes(port)) watched.push(port);
+
+  config.names = names;
+  config.commands = commands;
+  config.groups = groups;
+  config.watched = watched;
+
+  fs.mkdirSync(GRETL_DIR, { recursive: true });
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+
+  const label = name ?? String(port);
+  console.log(`\x1b[32m✓ Added :${port}${name ? ` — ${name}` : ""}${cmd ? `\n  cmd: ${cmd}` : ""}${group ? `\n  group: ${group}` : ""}\x1b[0m`);
+  console.log(`\x1b[90m  Restart Gretl or run \`gr daemon stop && gr daemon start\` to pick up the change.\x1b[0m`);
+}
+
 async function cmdOpen(query: string) {
   const ports = await fetchPorts();
   const matches = resolve(ports, query);
@@ -954,6 +999,8 @@ function help() {
 
 \x1b[1mUsage:\x1b[0m
   gr list [query]            List all ports, optionally filtered by name or number
+  gr add <port>              Register a port with Gretl
+                             Flags: --name "API Server" --cmd "npm start" --group "Backend"
   gr start <query>           Start a service by name or port number
   gr stop <query>            Stop a service by name or port number
   gr restart <query>         Stop then start a service
@@ -985,6 +1032,7 @@ function help() {
 \x1b[1mExamples:\x1b[0m
   gr list                    Show all monitored ports
   gr list jobs               Show ports matching "jobs"
+  gr add 9001 --name "Worker" --cmd "node worker.js" --group "Backend"
   gr start 7400              Start port 7400 by number
   gr start "jobs board server"  Start a specific port by name
   gr restart jobs            Restart all Jobs ports
@@ -1011,6 +1059,11 @@ switch (cmd) {
   case "restart": if (!arg1) { console.error("Usage: gr restart <name or port>"); process.exit(1); } cmdRestart(arg1); break;
   case "status": if (!arg1) { console.error("Usage: gr status <name or port>"); process.exit(1); } cmdStatus(arg1); break;
   case "open": if (!arg1) { console.error("Usage: gr open <name or port>"); process.exit(1); } cmdOpen(arg1); break;
+  case "add": {
+    if (!arg1) { console.error("Usage: gr add <port> [--name \"...\"] [--cmd \"...\"] [--group \"...\"]"); process.exit(1); }
+    cmdAdd(arg1, process.argv.slice(2));
+    break;
+  }
   case "link": cmdLink(arg1); break;
   case "unlink": cmdUnlink(arg1); break;
   case "scan": cmdScan(); break;

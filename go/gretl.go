@@ -9,6 +9,7 @@
 package gretl
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -324,6 +325,34 @@ func (c *Client) WaitForActive(query string, timeout time.Duration) (PortInfo, e
 		time.Sleep(500 * time.Millisecond)
 	}
 	return PortInfo{}, fmt.Errorf("port matching %q did not become active within %s", query, timeout)
+}
+
+// AddOptions configures a port registration.
+type AddOptions struct {
+	Name  string
+	Cmd   string
+	Group string
+	Cwd   string
+}
+
+// Add registers a port with Gretl (creates or updates the config entry).
+func (c *Client) Add(port uint16, opts AddOptions) (PortInfo, error) {
+	if err := c.ensureDaemon(); err != nil {
+		return PortInfo{}, err
+	}
+	body := map[string]any{"port": port}
+	if opts.Name != "" { body["name"] = opts.Name }
+	if opts.Cmd != "" { body["cmd"] = opts.Cmd }
+	if opts.Group != "" { body["group"] = opts.Group }
+	if opts.Cwd != "" { body["cwd"] = opts.Cwd }
+	b, _ := json.Marshal(body)
+	resp, err := c.http.Post(c.baseURL+"/ports", "application/json", bytes.NewReader(b))
+	if err != nil {
+		return PortInfo{}, fmt.Errorf("cannot connect to Gretl: %w", err)
+	}
+	defer resp.Body.Close()
+	var p PortInfo
+	return p, json.NewDecoder(resp.Body).Decode(&p)
 }
 
 // WaitForInactive blocks until a matching port becomes inactive or timeout elapses.

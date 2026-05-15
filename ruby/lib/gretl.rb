@@ -129,6 +129,22 @@ module Gretl
       raise "Port matching #{query.inspect} did not become active within #{timeout}s"
     end
 
+    def add(port, name: nil, cmd: nil, group: nil, cwd: nil)
+      Gretl._ensure_daemon
+      uri = URI("#{Gretl::BASE}/ports")
+      body = { port: port }
+      body[:name]  = name  if name
+      body[:cmd]   = cmd   if cmd
+      body[:group] = group if group
+      body[:cwd]   = cwd   if cwd
+      http = Net::HTTP.new(uri.host, uri.port)
+      req = Net::HTTP::Post.new(uri, "Content-Type" => "application/json")
+      req.body = body.to_json
+      res = http.request(req)
+      data = JSON.parse(res.body, symbolize_names: true)
+      Gretl::PortInfo.new(**data.slice(*Gretl::PortInfo.members))
+    end
+
     def wait_for_inactive(query, timeout: 30, interval: 0.5)
       deadline = Time.now + timeout
       while Time.now < deadline
