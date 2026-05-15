@@ -302,6 +302,151 @@ async function cmdStatus(query: string) {
   }
 }
 
+// ── gr.toml helpers ───────────────────────────────────────────────────────────
+
+interface ServiceDef { port: number; name?: string; cmd?: string; group?: string; cwd?: string }
+
+function parseGrToml(src: string): ServiceDef[] {
+  const services: ServiceDef[] = [];
+  let current: Partial<ServiceDef> | null = null;
+  for (const raw of src.split("\n")) {
+    const line = raw.trim();
+    if (line === "[[service]]") {
+      if (current?.port) services.push(current as ServiceDef);
+      current = {};
+      continue;
+    }
+    if (!current || !line || line.startsWith("#")) continue;
+    const m = line.match(/^(\w+)\s*=\s*(.+)$/);
+    if (!m) continue;
+    const [, key, val] = m;
+    const unquoted = val.replace(/^["']|["']$/g, "");
+    if (key === "port") current.port = parseInt(unquoted, 10);
+    else if (key === "name") current.name = unquoted;
+    else if (key === "cmd") current.cmd = unquoted;
+    else if (key === "group") current.group = unquoted;
+    else if (key === "cwd") current.cwd = unquoted;
+  }
+  if (current?.port) services.push(current as ServiceDef);
+  return services;
+}
+
+function writeGrToml(services: ServiceDef[]): string {
+  const lines = ["# gr.toml — Gretl service registry", "# Push to team: gr push  |  Pull from team: gr pull", ""];
+  for (const s of services) {
+    lines.push("[[service]]");
+    lines.push(`port  = ${s.port}`);
+    if (s.name)  lines.push(`name  = "${s.name}"`);
+    if (s.cmd)   lines.push(`cmd   = "${s.cmd.replace(/"/g, '\\"')}"`);
+    if (s.group) lines.push(`group = "${s.group}"`);
+    if (s.cwd)   lines.push(`cwd   = "${s.cwd}"`);
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+function localServicesFromConfig(): ServiceDef[] {
+  try {
+    const raw = fs.readFileSync(path.join(GRETL_DIR, "config.json"), "utf8");
+    const cfg = JSON.parse(raw);
+    return (cfg.watched as number[] ?? []).map((port: number) => {
+      const key = String(port);
+      return {
+        port,
+        name:  cfg.names?.[key],
+        cmd:   cfg.commands?.[key],
+        group: cfg.groups?.[key],
+        cwd:   cfg.cwds?.[key],
+      };
+    });
+  } catch { return []; }
+}
+
+async function cmdPush(tomlPath?: string) {
+  if (!GR_TOKEN) {
+    console.error("\x1b[31mSet GR_TOKEN to your Gretl API token to push to your team.\x1b[0m");
+    process.exit(1);
+  }
+  let services: ServiceDef[];
+  if (tomlPath) {
+    if (!fs.existsSync(tomlPath)) { console.error(`File not found: ${tomlPath}`); process.exit(1); }
+    services = parseGrToml(fs.readFileSync(tomlPath, "utf8"));
+  } else {
+    services = localServicesFromConfig();
+  }
+  if (!services.length) { console.log("No services to push."); return; }
+
+  const ports = services.map(s => ({
+    port: s.port,
+    name: s.name ?? String(s.port),
+    command: s.cmd,
+    group: s.group,
+    cwd: s.cwd,
+  }));
+
+  const res = await fetch(`${BACKEND}/ports/sync`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${GR_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ ports }),
+  });
+  if (!res.ok) {
+    const err = await res.text().catch(() => "");
+    console.error(`\x1b[31mPush failed: ${res.status} ${err}\x1b[0m`);
+    process.exit(1);
+  }
+  const data = await res.json() as { synced: number };
+  console.log(`\x1b[32m✓ Pushed ${data.synced} service${data.synced !== 1 ? "s" : ""} to team registry\x1b[0m`);
+}
+
+async function cmdPull(writeToml?: boolean) {
+  if (!GR_TOKEN) {
+    console.error("\x1b[31mSet GR_TOKEN to your Gretl API token to pull from your team.\x1b[0m");
+    process.exit(1);
+  }
+  const res = await fetch(`${BACKEND}/ports`, {
+    headers: { Authorization: `Bearer ${GR_TOKEN}` },
+  });
+  if (!res.ok) {
+    const err = await res.text().catch(() => "");
+    console.error(`\x1b[31mPull failed: ${res.status} ${err}\x1b[0m`);
+    process.exit(1);
+  }
+  const teamPorts = await res.json() as Array<{ port: number; name: string; command?: string; group?: string; cwd?: string }>;
+  if (!teamPorts.length) { console.log("No services in team registry."); return; }
+
+  // Merge into local config
+  fs.mkdirSync(GRETL_DIR, { recursive: true });
+  const configPath = path.join(GRETL_DIR, "config.json");
+  let cfg: Record<string, any> = {};
+  try { cfg = JSON.parse(fs.readFileSync(configPath, "utf8")); } catch { /* fresh */ }
+  const names    = (cfg.names    ?? {}) as Record<string, string>;
+  const commands = (cfg.commands ?? {}) as Record<string, string>;
+  const groups   = (cfg.groups   ?? {}) as Record<string, string>;
+  const cwds     = (cfg.cwds     ?? {}) as Record<string, string>;
+  const watched  = (cfg.watched  ?? []) as number[];
+
+  for (const p of teamPorts) {
+    const key = String(p.port);
+    if (!watched.includes(p.port)) watched.push(p.port);
+    names[key] = p.name;
+    if (p.command) commands[key] = p.command;
+    if (p.group)   groups[key]   = p.group;
+    if (p.cwd)     cwds[key]     = p.cwd;
+  }
+
+  cfg.names = names; cfg.commands = commands; cfg.groups = groups; cfg.cwds = cwds; cfg.watched = watched;
+  fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  console.log(`\x1b[32m✓ Pulled ${teamPorts.length} service${teamPorts.length !== 1 ? "s" : ""} from team registry\x1b[0m`);
+
+  if (writeToml) {
+    const services: ServiceDef[] = teamPorts.map(p => ({ port: p.port, name: p.name, cmd: p.command, group: p.group, cwd: p.cwd }));
+    const tomlOut = path.join(process.cwd(), "gr.toml");
+    fs.writeFileSync(tomlOut, writeGrToml(services));
+    console.log(`\x1b[32m✓ Wrote gr.toml → ${tomlOut}\x1b[0m`);
+  }
+  console.log(`\x1b[90m  Restart Gretl or run \`gr daemon stop && gr daemon start\` to pick up changes.\x1b[0m`);
+}
+
 async function cmdLink(dir?: string) {
   const path = dir ? require("path").resolve(dir) : process.cwd();
   const fs = await import("fs");
@@ -332,6 +477,24 @@ async function cmdLink(dir?: string) {
   }
   console.log(`\x1b[32m✓ Linked ${path}\x1b[0m`);
   console.log(`  Gretl will load gr.toml from this project on next startup.`);
+
+  // Auto-push to team registry if authenticated
+  if (GR_TOKEN) {
+    const tomlSrc = fs.readFileSync(tomlPath, "utf8");
+    const services = parseGrToml(tomlSrc);
+    if (services.length) {
+      const ports = services.map(s => ({ port: s.port, name: s.name ?? String(s.port), command: s.cmd, group: s.group, cwd: s.cwd }));
+      const pushRes = await fetch(`${BACKEND}/ports/sync`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${GR_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ports }),
+      }).catch(() => null);
+      if (pushRes?.ok) {
+        const d = await pushRes.json() as { synced: number };
+        console.log(`\x1b[32m✓ Auto-pushed ${d.synced} service${d.synced !== 1 ? "s" : ""} to team registry\x1b[0m`);
+      }
+    }
+  }
 }
 
 async function cmdUnlink(dir?: string) {
@@ -1000,6 +1163,10 @@ function help() {
 \x1b[1mUsage:\x1b[0m
   gr list [query]            List all ports, optionally filtered by name or number
   gr add <port>              Register a port with Gretl
+  gr push                    Push local service config to team registry (requires GR_TOKEN)
+                             Add --toml <path> to push from a gr.toml file instead
+  gr pull                    Pull team service registry to local config (requires GR_TOKEN)
+                             Add --toml to also write a gr.toml in the current directory
                              Flags: --name "API Server" --cmd "npm start" --group "Backend"
   gr start <query>           Start a service by name or port number
   gr stop <query>            Stop a service by name or port number
@@ -1033,6 +1200,10 @@ function help() {
   gr list                    Show all monitored ports
   gr list jobs               Show ports matching "jobs"
   gr add 9001 --name "Worker" --cmd "node worker.js" --group "Backend"
+  gr push                    Share your local config with the whole team
+  gr pull                    Get the team's shared config onto your machine
+  gr pull --toml             Pull and write a gr.toml to the current directory
+  gr push --toml gr.toml     Push from a gr.toml file
   gr start 7400              Start port 7400 by number
   gr start "jobs board server"  Start a specific port by name
   gr restart jobs            Restart all Jobs ports
@@ -1062,6 +1233,17 @@ switch (cmd) {
   case "add": {
     if (!arg1) { console.error("Usage: gr add <port> [--name \"...\"] [--cmd \"...\"] [--group \"...\"]"); process.exit(1); }
     cmdAdd(arg1, process.argv.slice(2));
+    break;
+  }
+  case "push": {
+    const argv = process.argv.slice(2);
+    const tomlFlag = argv.find(a => a.startsWith("--toml="))?.slice(7) ?? (argv.includes("--toml") ? argv[argv.indexOf("--toml") + 1] : undefined);
+    cmdPush(tomlFlag);
+    break;
+  }
+  case "pull": {
+    const writeToml = process.argv.includes("--toml");
+    cmdPull(writeToml);
     break;
   }
   case "link": cmdLink(arg1); break;
